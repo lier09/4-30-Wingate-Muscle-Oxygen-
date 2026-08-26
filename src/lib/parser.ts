@@ -16,10 +16,15 @@ export interface DataRow {
 
 export type Segments = Record<string, DataRow[]>;
 
-export type ProtocolType = 'wingate_30_240' | 'sprint_6_25' | 'sprint_5_25';
+export type ProtocolType = 'wingate_30_240' | 'sprint_6_25' | 'sprint_5_25' | 'custom';
 
 export interface AppSettings {
   protocol?: ProtocolType;
+  sprint_duration?: number;
+  recovery_duration?: number;
+  num_bouts?: number;
+  max_data_duration?: number | null;
+  header_row_index?: number | null;
   baseline_window_w1: number;
   baseline_window: number;
   end_window: number;
@@ -114,28 +119,32 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
   let headerIdx = -1;
   let maxColMatches = 0;
 
-  const colKeywords = [
-    ['timestamp', 'seconds passed', 'time (s)', 'time'],
-    ['smo2'],
-    ['hhb'],
-    ['thb'],
-    ['lap', 'event', 'marker'],
-    ['heart rate', 'hr', 'bpm']
-  ];
+  if (settings.header_row_index && settings.header_row_index > 0 && settings.header_row_index <= lines.length) {
+    headerIdx = settings.header_row_index - 1;
+  } else {
+    const colKeywords = [
+      ['timestamp', 'seconds passed', 'time (s)', 'time'],
+      ['smo2'],
+      ['hhb'],
+      ['thb'],
+      ['lap', 'event', 'marker'],
+      ['heart rate', 'hr', 'bpm']
+    ];
 
-  for (let i = 0; i < lines.length; i++) {
-    const lineLower = lines[i].toLowerCase();
-    let matches = 0;
-    for (const kwGroup of colKeywords) {
-      if (kwGroup.some(kw => lineLower.includes(kw))) {
-        matches++;
+    for (let i = 0; i < lines.length; i++) {
+      const lineLower = lines[i].toLowerCase();
+      let matches = 0;
+      for (const kwGroup of colKeywords) {
+        if (kwGroup.some(kw => lineLower.includes(kw))) {
+          matches++;
+        }
       }
-    }
-    if (matches > maxColMatches && matches >= 2) {
-      maxColMatches = matches;
-      headerIdx = i;
-      if (matches >= 4) {
-        break;
+      if (matches > maxColMatches && matches >= 2) {
+        maxColMatches = matches;
+        headerIdx = i;
+        if (matches >= 4) {
+          break;
+        }
       }
     }
   }
@@ -145,7 +154,16 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
   const csvStr = lines.slice(headerIdx).join('\n');
   const parsed = Papa.parse<{ [key: string]: string }>(csvStr, { header: true, skipEmptyLines: true });
   
-  const log: Record<string, any> = { File_name: fileName, Status: 'Success', Warning: [], Error_message: '', Segmentation_method: '', Missing_columns: '' };
+  const log: Record<string, any> = { 
+    File_name: fileName, 
+    Status: 'Success', 
+    Warning: [], 
+    Error_message: '', 
+    Segmentation_method: '', 
+    Missing_columns: '',
+    Header_row: headerIdx + 1,
+    Data_start_row: headerIdx + 2
+  };
   
   const sampleRow = parsed.data && parsed.data.length > 0 ? parsed.data[0] : {};
   const rawFields = Object.keys(sampleRow);
@@ -220,6 +238,19 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
     log.Error_message = 'no_valid_data_rows';
     return { metrics: {}, qc: [], log, data: [], segments: {} };
   }
+
+  // Truncate / Crop data if max_data_duration is set (> 0)
+  if (settings.max_data_duration && settings.max_data_duration > 0 && data.length > 0) {
+    const t0 = data[0].time;
+    const maxT = t0 + settings.max_data_duration;
+    const originalLen = data.length;
+    const filteredData = data.filter(d => d.time <= maxT);
+    if (filteredData.length > 0) {
+      data.length = 0;
+      data.push(...filteredData);
+      log.Warning.push(`Data_truncated_to_${settings.max_data_duration}s`);
+    }
+  }
   
   // Calculate O2Hb_raw = THb_raw * (SmO2_raw / 100) and smoothed values
   for (let i = 0; i < data.length; i++) {
@@ -248,11 +279,14 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
   const uniqueLaps = Array.from(new Set(nonNullLaps.map(d => d.lap!))).sort((a,b) => a-b);
   const maxLap = uniqueLaps.length > 0 ? Math.max(...uniqueLaps) : 0;
 
-  let is6sProtocol = settings.protocol === 'sprint_6_25' || settings.protocol === 'sprint_5_25';
-  if (maxLap >= 8) {
+  const sprintDur = settings.sprint_duration ?? (settings.protocol === 'wingate_30_240' ? 30 : (settings.protocol === 'sprint_5_25' ? 5 : 6));
+  const recDur = settings.recovery_duration ?? (settings.protocol === 'wingate_30_240' ? 240 : 25);
+
+  let is6sProtocol = settings.protocol === 'sprint_6_25' || settings.protocol === 'sprint_5_25' || sprintDur <= 10;
+  if (maxLap >= 8 && !settings.num_bouts) {
     is6sProtocol = true;
   }
-  const numBouts = is6sProtocol ? 10 : 4;
+  const numBouts = settings.num_bouts ?? (is6sProtocol ? 10 : (settings.protocol === 'custom' ? 5 : 4));
 
   let segments: Segments = {};
 
@@ -274,9 +308,6 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
       }
       const t1 = onsetMap[nonZeroLaps[0]] || (data[0].time + 10);
       segments['Prep'] = data.filter(d => d.time < t1);
-      
-      const sprintDur = is6sProtocol ? 6 : 30;
-      const recDur = is6sProtocol ? 25 : 240;
 
       for (let i = 1; i <= numBouts; i++) {
         const lapNum = nonZeroLaps[i - 1];
@@ -358,12 +389,12 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
   }
 
   if (Object.values(segments).filter(arr => arr.length > 0).length < Math.min(numBouts, 4)) {
-    const autoSegments = detectNirsSprints(data, numBouts, is6sProtocol);
+    const autoSegments = detectNirsSprints(data, numBouts, is6sProtocol, sprintDur, recDur);
     if (autoSegments && Object.values(autoSegments).filter(arr => arr.length > 0).length >= Math.min(numBouts, 4)) {
       segments = autoSegments;
       log.Segmentation_method = 'nirs_smo2_autodetect';
     } else {
-      segments = fallback(data);
+      segments = fallback(data, numBouts, is6sProtocol, sprintDur, recDur);
       log.Segmentation_method = 'segmented_by_time_not_lap';
       log.Warning.push('segmented_by_time_not_lap');
     }
@@ -387,8 +418,8 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
   const qc = [];
   const theoryDurs: Record<string, number> = { Prep: 10 };
   for (let i = 1; i <= numBouts; i++) {
-    theoryDurs[`W${i}_sprint`] = is6sProtocol ? 6 : 30;
-    theoryDurs[`W${i}_recovery`] = is6sProtocol ? 25 : (i === 4 && numBouts === 4 ? 600 : 240);
+    theoryDurs[`W${i}_sprint`] = sprintDur;
+    theoryDurs[`W${i}_recovery`] = (i === 4 && numBouts === 4 && settings.protocol === 'wingate_30_240') ? 600 : recDur;
   }
   
   for (const [name, arr] of Object.entries(segments)) {
@@ -399,11 +430,11 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
     if(s_maxGap>10) s_flag='major_gap'; else if(s_maxGap>3) s_flag='moderate_gap'; else if(s_maxGap>1) s_flag='minor_gap';
     if (theoryDurs[name]) {
        if (is6sProtocol) {
-         if (name.includes('sprint') && dur < 4) s_flag = 'invalid_sprint_duration';
-         if (name.includes('recovery') && dur < 15) s_flag = 'invalid_recovery_duration';
+         if (name.includes('sprint') && dur < sprintDur * 0.6) s_flag = 'invalid_sprint_duration';
+         if (name.includes('recovery') && dur < recDur * 0.6) s_flag = 'invalid_recovery_duration';
        } else {
-         if (theoryDurs[name] === 30 && dur < 25) s_flag = 'invalid_sprint_duration';
-         if (theoryDurs[name] >= 240 && dur < theoryDurs[name]*0.8) s_flag = 'invalid_recovery_duration';
+         if (theoryDurs[name] === sprintDur && dur < sprintDur * 0.8) s_flag = 'invalid_sprint_duration';
+         if (theoryDurs[name] >= recDur && dur < theoryDurs[name] * 0.7) s_flag = 'invalid_recovery_duration';
        }
     }
     if (s_flag !== 'OK' && s_flag !== 'minor_gap') log.Warning.push(`${name}_${s_flag}`);
@@ -924,10 +955,9 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
   log.Warning = log.Warning.join(';');
   return { metrics, qc, log, data, segments };
 
-  function detectNirsSprints(arr: DataRow[], nBouts: number, is6s: boolean): Segments | null {
+  function detectNirsSprints(arr: DataRow[], nBouts: number, is6s: boolean, sprintDur: number, recDur: number): Segments | null {
     if (arr.length < 20) return null;
-    const sprintDur = is6s ? 6 : 30;
-    const minSpacing = is6s ? 18 : 120; // minimum seconds between sprint onsets
+    const minSpacing = Math.max(10, sprintDur + Math.min(recDur * 0.4, 12)); // minimum seconds between sprint onsets
 
     const minima: { time: number; val: number; drop: number }[] = [];
     for (let i = 5; i < arr.length - 5; i++) {
@@ -936,11 +966,11 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
       const win = arr.filter(d => d.time >= t - 3 && d.time <= t + 3);
       const minVal = Math.min(...win.map(d => d.SmO2_smooth || d.SmO2_raw));
       if (Math.abs((row.SmO2_smooth || row.SmO2_raw) - minVal) < 1e-4) {
-        const preWin = arr.filter(d => d.time >= t - 12 && d.time <= t - 3);
+        const preWin = arr.filter(d => d.time >= t - Math.max(10, sprintDur + 4) && d.time <= t - 2);
         if (preWin.length > 0) {
           const preAvg = preWin.reduce((sum, d) => sum + (d.SmO2_smooth || d.SmO2_raw), 0) / preWin.length;
           const drop = preAvg - minVal;
-          if (drop >= 1.5) {
+          if (drop >= 1.2) {
             minima.push({ time: t, val: minVal, drop });
           }
         }
@@ -964,7 +994,7 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
 
     const onsets: number[] = [];
     for (const nadirT of selectedNadirTimes) {
-      const preRows = arr.filter(d => d.time >= nadirT - 10 && d.time <= nadirT);
+      const preRows = arr.filter(d => d.time >= nadirT - Math.max(8, sprintDur + 2) && d.time <= nadirT);
       let bestOnset = nadirT - sprintDur;
       let maxDiff = -Infinity;
       
@@ -988,7 +1018,7 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
     for (let i = 0; i < onsets.length; i++) {
       const sStart = onsets[i];
       const sEnd = sStart + sprintDur;
-      const nextStart = i < onsets.length - 1 ? onsets[i + 1] : sEnd + (is6s ? 25 : 240);
+      const nextStart = i < onsets.length - 1 ? onsets[i + 1] : sEnd + recDur;
       res[`W${i+1}_sprint`] = arr.filter(d => d.time >= sStart && d.time < sEnd);
       res[`W${i+1}_recovery`] = arr.filter(d => d.time >= sEnd && d.time < nextStart);
     }
@@ -996,7 +1026,7 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
     return res;
   }
 
-  function fallback(arr: DataRow[]) {
+  function fallback(arr: DataRow[], nBouts: number, is6s: boolean, sprintDur: number, recDur: number) {
     if (arr.length === 0) return {};
     const t0 = arr[0].time;
     
@@ -1010,26 +1040,12 @@ export function processTrainRedFile(rawFileText: string, fileName: string, setti
       firstDropTime = Math.max(t0 + 5, dropRow.time - 3);
     }
 
-    if (is6sProtocol) {
-      const res: Record<string, DataRow[]> = {};
-      res['Prep'] = arr.filter(d => d.time < firstDropTime);
-      let tCurr = firstDropTime;
-      for (let i = 1; i <= 10; i++) {
-        const sEnd = tCurr + 6;
-        const rEnd = i === 10 ? Infinity : sEnd + 25;
-        res[`W${i}_sprint`] = arr.filter(d => d.time >= tCurr && d.time < sEnd);
-        res[`W${i}_recovery`] = arr.filter(d => d.time >= sEnd && d.time < rEnd);
-        tCurr = rEnd;
-      }
-      return res;
-    }
-
     const res: Record<string, DataRow[]> = {};
     res['Prep'] = arr.filter(d => d.time < firstDropTime);
     let tCurr = firstDropTime;
-    for (let i = 1; i <= 4; i++) {
-      const sEnd = tCurr + 30;
-      const rEnd = i === 4 ? Infinity : sEnd + 240;
+    for (let i = 1; i <= nBouts; i++) {
+      const sEnd = tCurr + sprintDur;
+      const rEnd = i === nBouts ? Infinity : sEnd + recDur;
       res[`W${i}_sprint`] = arr.filter(d => d.time >= tCurr && d.time < sEnd);
       res[`W${i}_recovery`] = arr.filter(d => d.time >= sEnd && d.time < rEnd);
       tCurr = rEnd;

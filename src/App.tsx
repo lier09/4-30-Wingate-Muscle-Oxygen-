@@ -2,41 +2,10 @@ import React, { useState, useMemo, useEffect } from "react";
 import { UploadDropzone } from "./components/UploadDropzone";
 import { MetricCard } from "./components/MetricCard";
 import { processTrainRedFile, ProcessedResult, AppSettings, DataRow, ProtocolType } from "./lib/parser";
+import { ProtocolConfigPanel, PROTOCOL_PRESETS } from "./components/ProtocolConfigPanel";
 import Plot from 'react-plotly.js';
 import * as XLSX from "xlsx";
-import { FileText, Download, Activity, CheckCircle, BarChart3, Settings, Zap, Compass, RotateCcw } from "lucide-react";
-
-const PROTOCOL_OPTIONS: {
-  id: ProtocolType;
-  name: string;
-  shortName: string;
-  sprint: string;
-  recovery: string;
-  desc: string;
-  icon: string;
-  badge: string;
-}[] = [
-  {
-    id: 'wingate_30_240',
-    name: 'Wingate 经典 30s/240s 方案',
-    shortName: 'Wingate 30s/240s',
-    sprint: '30秒',
-    recovery: '240秒',
-    desc: '4 轮 × 30秒全力冲刺 + 240秒/600秒恢复',
-    icon: '⚡',
-    badge: 'Wingate 经典'
-  },
-  {
-    id: 'sprint_6_25',
-    name: '重复冲刺 6s/25s 方案 (10轮)',
-    shortName: '冲刺 6s/25s (10轮)',
-    sprint: '6秒',
-    recovery: '25秒',
-    desc: '10 轮 × 6秒全力冲刺 + 25秒恢复',
-    icon: '🚀',
-    badge: '6s/25s 重复冲刺'
-  }
-];
+import { FileText, Download, Activity, CheckCircle, BarChart3, Settings, Zap, Compass, RotateCcw, Sliders, Scissors, FileCode } from "lucide-react";
 
 function getRowStyle(k: any) {
   let h = k.highlight;
@@ -78,6 +47,11 @@ function getRowStyle(k: any) {
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>({
     protocol: 'wingate_30_240',
+    sprint_duration: 30,
+    recovery_duration: 240,
+    num_bouts: 4,
+    max_data_duration: null,
+    header_row_index: null,
     baseline_window_w1: 5.0,
     baseline_window: 10.0,
     end_window: 3.0,
@@ -89,20 +63,36 @@ export default function App() {
     use_lap: true
   });
 
-  const is6sProtocol = settings.protocol === 'sprint_6_25' || settings.protocol === 'sprint_5_25';
-  const numBouts = is6sProtocol ? 10 : 4;
-  const boutsList = useMemo(() => Array.from({ length: numBouts }, (_, i) => i + 1), [numBouts]);
+  const updateSettings = (partial: Partial<AppSettings>) => {
+    setSettings(prev => {
+      const next = { ...prev, ...partial };
+      if (files.length > 0) {
+        setFiles(prevFiles => prevFiles.map(f => ({
+          ...f,
+          result: processTrainRedFile(f.content, f.name, next)
+        })));
+      }
+      return next;
+    });
+  };
 
   const handleProtocolChange = (newProtocol: ProtocolType) => {
-    const newSettings = { ...settings, protocol: newProtocol };
-    setSettings(newSettings);
-    if (files.length > 0) {
-      setFiles(prev => prev.map(f => ({
-        ...f,
-        result: processTrainRedFile(f.content, f.name, newSettings)
-      })));
-    }
+    const preset = PROTOCOL_PRESETS.find(p => p.id === newProtocol);
+    const newSprint = preset ? preset.sprint : (settings.sprint_duration || 10);
+    const newRec = preset ? preset.recovery : (settings.recovery_duration || 60);
+    const newBouts = preset ? preset.bouts : (settings.num_bouts || 5);
+
+    updateSettings({
+      protocol: newProtocol,
+      sprint_duration: newSprint,
+      recovery_duration: newRec,
+      num_bouts: newBouts
+    });
   };
+
+  const is6sProtocol = settings.protocol === 'sprint_6_25' || settings.protocol === 'sprint_5_25' || ((settings.sprint_duration ?? 30) <= 10);
+  const numBouts = settings.num_bouts ?? (is6sProtocol ? 10 : (settings.protocol === 'custom' ? 5 : 4));
+  const boutsList = useMemo(() => Array.from({ length: numBouts }, (_, i) => i + 1), [numBouts]);
 
   const [files, setFiles] = useState<{name: string, content: string, condition?: string, result?: ProcessedResult}[]>([]);
   const [activeFile, setActiveFile] = useState<string | null>(null);
@@ -1671,7 +1661,7 @@ export default function App() {
           <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider px-2 flex items-center gap-1">
             <Compass size={12} className="text-indigo-600" /> 实验方案:
           </span>
-          {PROTOCOL_OPTIONS.map(opt => {
+          {PROTOCOL_PRESETS.map(opt => {
             const isSelected = (settings.protocol || 'wingate_30_240') === opt.id;
             return (
               <button
@@ -1711,11 +1701,11 @@ export default function App() {
                   <Compass size={13} className="text-indigo-600" /> 分析方案 (Protocol)
                 </span>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-mono shadow-2xs">
-                  {settings.protocol === 'sprint_5_25' ? '5s/25s' : '30s/240s'}
+                  {PROTOCOL_PRESETS.find(p => p.id === settings.protocol)?.shortName || '自定义'}
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
-                {PROTOCOL_OPTIONS.map(opt => {
+                {PROTOCOL_PRESETS.map(opt => {
                   const isSelected = (settings.protocol || 'wingate_30_240') === opt.id;
                   return (
                     <button
@@ -1731,7 +1721,7 @@ export default function App() {
                         <span>{opt.icon}</span>
                         <span className="truncate">{opt.shortName}</span>
                       </div>
-                      <p className="text-[9px] text-slate-400 mt-0.5 font-mono">{opt.sprint} / {opt.recovery}</p>
+                      <p className="text-[9px] text-slate-400 mt-0.5 font-mono">{opt.sprint}s / {opt.recovery}s</p>
                     </button>
                   );
                 })}
@@ -1802,85 +1792,140 @@ export default function App() {
           <div className="glass-panel rounded-2xl shadow-lg shadow-slate-200/40 border border-white/80 p-4">
             <div className="flex items-center gap-2 mb-3 text-slate-800 font-bold text-xs uppercase tracking-wider">
               <Settings size={15} className="text-indigo-600" />
-              <h3>全局基线参数 (Global Settings)</h3>
+              <h3>实验方案与数据参数 (Protocol & Data Settings)</h3>
             </div>
-            <div className="space-y-3">
+            
+            <div className="space-y-3.5">
+              {/* Active Protocol Pill */}
+              <div className="flex items-center justify-between bg-white/80 p-2.5 rounded-xl border border-slate-200/60 shadow-2xs">
+                <span className="text-[11px] font-extrabold text-slate-500">当前方案:</span>
+                <span className="text-xs font-black text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-200/60">
+                  {PROTOCOL_PRESETS.find(p => p.id === settings.protocol)?.shortName || '自定义方案'}
+                </span>
+              </div>
+
+              {/* Sprint & Recovery Sliders in Sidebar */}
+              <div className="bg-slate-50/70 p-2.5 rounded-xl border border-slate-200/60 space-y-2.5">
+                <div>
+                  <div className="flex justify-between items-center text-[11px] font-bold text-slate-700 mb-1">
+                    <span>⚡ 冲刺时间:</span>
+                    <span className="font-mono font-black text-rose-600">
+                      {settings.sprint_duration ?? (is6sProtocol ? 6 : 30)} 秒
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={120}
+                    value={settings.sprint_duration ?? (is6sProtocol ? 6 : 30)}
+                    onChange={(e) => updateSettings({ sprint_duration: parseInt(e.target.value) })}
+                    className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-rose-500"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between items-center text-[11px] font-bold text-slate-700 mb-1">
+                    <span>🌿 恢复时间:</span>
+                    <span className="font-mono font-black text-indigo-600">
+                      {settings.recovery_duration ?? (is6sProtocol ? 25 : 240)} 秒
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={600}
+                    step={5}
+                    value={settings.recovery_duration ?? (is6sProtocol ? 25 : 240)}
+                    onChange={(e) => updateSettings({ recovery_duration: parseInt(e.target.value) })}
+                    className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between items-center text-[11px] font-bold text-slate-700 mb-1">
+                    <span>✂️ 截取时长:</span>
+                    <span className="font-mono font-black text-amber-700">
+                      {settings.max_data_duration ? `${settings.max_data_duration}s` : '全部'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => updateSettings({ max_data_duration: settings.max_data_duration ? null : 600 })}
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded transition-all ${
+                        settings.max_data_duration
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-white border border-slate-300 text-slate-600'
+                      }`}
+                    >
+                      {settings.max_data_duration ? '已截取' : '未截取'}
+                    </button>
+                    {settings.max_data_duration && (
+                      <input
+                        type="range"
+                        min={30}
+                        max={3600}
+                        step={30}
+                        value={settings.max_data_duration}
+                        onChange={(e) => updateSettings({ max_data_duration: parseInt(e.target.value) })}
+                        className="flex-1 h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-amber-600"
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Baseline Window */}
               <div>
-                <label className="text-xs text-slate-600 font-medium block mb-1">冲刺基线窗口 (Baseline Window W2-W4)</label>
+                <label className="text-xs text-slate-600 font-medium block mb-1">冲刺前基线窗口 (Baseline Window W2+)</label>
                 <div className="flex items-center gap-2">
                   <input 
                     type="number" 
                     value={settings.baseline_window} 
-                    onChange={e => setSettings({...settings, baseline_window: parseFloat(e.target.value) || 10})}
+                    onChange={e => updateSettings({ baseline_window: parseFloat(e.target.value) || 10 })}
                     className="flex-1 bg-white/80 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-mono font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all shadow-2xs"
-                    disabled={files.length > 0}
                   />
-                  <span className="text-xs font-bold text-slate-500">秒 (sec)</span>
+                  <span className="text-xs font-bold text-slate-500">秒</span>
                 </div>
               </div>
             </div>
-            {files.length > 0 && <p className="text-[10px] font-semibold text-amber-600 mt-2">数据解析完成后参数已锁定</p>}
+            {files.length > 0 && <p className="text-[10px] font-semibold text-emerald-600 mt-2">✓ 调节参数将实时同步更新所有图表与指标</p>}
           </div>
         </aside>
 
         {/* Main Workspace */}
         <main className="flex-1 glass-panel rounded-2xl shadow-xl shadow-slate-200/50 border border-white/90 flex flex-col overflow-hidden min-w-0">
           {!currentResult ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 text-center overflow-y-auto">
-              <div className="bg-gradient-to-br from-indigo-600 via-indigo-700 to-purple-700 text-white p-4 rounded-3xl mb-4 shadow-xl shadow-indigo-500/20">
-                <Activity size={36} />
+            <div className="flex-1 p-5 sm:p-8 overflow-y-auto max-w-5xl mx-auto w-full space-y-6">
+              {/* Header Title Banner */}
+              <div className="text-center space-y-1.5">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-100/80 text-indigo-700 text-xs font-black shadow-2xs mb-1">
+                  <Activity size={14} /> Train.Red 肌氧动力学智能分析系统
+                </div>
+                <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+                  选择实验方案、调节参数并导入数据
+                </h2>
+                <p className="text-xs text-slate-500 max-w-2xl mx-auto leading-relaxed">
+                  系统支持 Wingate 经典方案、重复冲刺 6s/25s 与 5s/25s 方案，以及任意自定义冲刺时长、恢复时长与数据截取区间。
+                </p>
               </div>
-              
-              <h2 className="text-xl font-extrabold text-slate-900 mb-1">选择实验方案与导入数据</h2>
-              <p className="max-w-lg text-xs text-slate-500 leading-relaxed mb-6">
-                请在上传原始 CSV 数据前，点击选择您本次实验采用的 Train.Red 冲刺与恢复方案：
-              </p>
 
-              {/* Protocol Options Selector Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-2xl w-full mb-8">
-                {PROTOCOL_OPTIONS.map(opt => {
-                  const isSelected = (settings.protocol || 'wingate_30_240') === opt.id;
-                  return (
-                    <div
-                      key={opt.id}
-                      onClick={() => handleProtocolChange(opt.id)}
-                      className={`p-5 rounded-2xl border-2 cursor-pointer transition-all duration-200 text-left flex flex-col justify-between ${
-                        isSelected
-                          ? 'border-indigo-600 bg-gradient-to-br from-indigo-50/90 via-purple-50/40 to-white shadow-lg shadow-indigo-500/10 ring-2 ring-indigo-500/20'
-                          : 'border-white bg-white/70 hover:bg-white hover:border-indigo-200 shadow-xs'
-                      }`}
-                    >
-                      <div>
-                        <div className="flex items-center justify-between mb-3">
-                          <span className="text-2xl">{opt.icon}</span>
-                          {isSelected ? (
-                            <span className="bg-indigo-600 text-white text-[10px] font-black px-2.5 py-0.5 rounded-full tracking-wide shadow-2xs flex items-center gap-1">
-                              ✓ 已选择
-                            </span>
-                          ) : (
-                            <span className="text-slate-400 text-[11px] font-bold hover:text-indigo-600">
-                              点击选择
-                            </span>
-                          )}
-                        </div>
-                        <h3 className="text-sm font-extrabold text-slate-900">{opt.name}</h3>
-                        <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">{opt.desc}</p>
-                      </div>
-                      
-                      <div className="mt-4 pt-3 border-t border-slate-200/60 flex items-center justify-between text-xs font-mono font-extrabold text-indigo-800">
-                        <span className="bg-indigo-100/80 px-2.5 py-0.5 rounded-lg border border-indigo-200/60">冲刺: {opt.sprint}</span>
-                        <span className="bg-purple-100/80 px-2.5 py-0.5 rounded-lg border border-purple-200/60">恢复: {opt.recovery}</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+              {/* Protocol Config Panel with Sliders & Header Row Notice */}
+              <ProtocolConfigPanel
+                settings={settings}
+                onUpdateSettings={updateSettings}
+                onProtocolChange={handleProtocolChange}
+              />
 
               {/* Upload Dropzone Container */}
-              <div className="bg-white/80 backdrop-blur-md border border-white rounded-2xl p-6 max-w-xl w-full shadow-lg shadow-slate-200/50">
-                <p className="text-xs font-bold text-slate-700 mb-3 flex items-center justify-center gap-1.5">
-                  <FileText size={15} className="text-indigo-600" /> 拖拽或点击导入 Train.Red 原始数据文件 (.csv)
-                </p>
+              <div className="bg-white/90 backdrop-blur-md border-2 border-indigo-100 rounded-2xl p-6 shadow-md shadow-indigo-500/5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                    <FileText size={15} className="text-indigo-600" />
+                    拖拽或点击导入 Train.Red 原始数据文件 (.csv)
+                  </p>
+                  <span className="text-[11px] text-slate-400 font-medium">支持批量多文件导入</span>
+                </div>
                 <UploadDropzone onFilesAdded={handleFilesAdded} />
               </div>
             </div>

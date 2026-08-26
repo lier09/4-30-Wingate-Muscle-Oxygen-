@@ -1,6 +1,8 @@
 {
   "name": "肌氧可视化",
-  "description": "",
+  "description": "Train.Red 近红外肌氧 (SmO2/HHb/THb) 及心率冲刺动力学与再氧化恢复分析系统",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
